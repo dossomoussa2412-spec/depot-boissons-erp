@@ -1,0 +1,540 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum UserRole {
+  ADMIN
+  HR_MANAGER
+  STOCK_MANAGER
+  CASHIER
+}
+
+enum ProductCategory {
+  BIERE
+  SUCRERIE
+  EAU_MINERALE
+  VIN_SPIRITUEUX
+  ENERGISANTE
+  JUS
+  AUTRE
+}
+
+enum UnitType {
+  CASIER
+  PACK
+  UNITE
+  CARTON
+}
+
+enum ClientType {
+  MAQUIS_BAR
+  REVENDEUR_BOUTIQUE
+  PARTICULIER_EVENEMENT
+}
+
+enum PaymentMethod {
+  ESPECES
+  WAVE
+  ORANGE_MONEY
+  MTN_MOMO
+  MOOV_MONEY
+  CREDIT
+  MIXTE
+}
+
+enum SaleStatus {
+  COMPLETED
+  CANCELLED
+}
+
+enum PackagingMovementType {
+  SALE_OUT
+  SALE_RETURN
+  CLIENT_RETURN
+  SUPPLIER_IN
+  SUPPLIER_OUT
+  BREAKAGE
+  ADJUSTMENT
+}
+
+enum BreakageReason {
+  CASSE_MANIPULATION
+  CASSE_LIVRAISON
+  PEREMPTION_AVARIE
+  PERTE_INVENTAIRE
+  AUTRE
+}
+
+enum EmployeeStatus {
+  ACTIF
+  SUSPENDU
+  SORTI
+}
+
+enum ContractType {
+  CDI
+  CDD
+  STAGE
+  JOURNALIER
+}
+
+enum ContractStatus {
+  EN_COURS
+  EXPIRE
+  RESILIE
+}
+
+enum AttendanceStatus {
+  PRESENT
+  RETARD
+  ABSENT_INJUSTIFIE
+  ABSENT_JUSTIFIE
+  CONGE_PERMISSION
+}
+
+enum LeaveCategory {
+  CONGE_ANNUEL
+  CONGE_MALADIE
+  CONGE_MATERNITE
+  CONGE_SANS_SOLDE
+  PERMISSION_ABSENCE
+}
+
+enum LeaveStatus {
+  EN_ATTENTE
+  APPROUVE
+  REFUSE
+}
+
+enum PayslipStatus {
+  EN_ATTENTE
+  PAYE
+}
+
+// ============================================================================
+// AUTHENTIFICATION & ADMINISTRATION
+// ============================================================================
+
+model User {
+  id           String   @id @default(cuid())
+  username     String   @unique
+  email        String?  @unique
+  fullName     String
+  passwordHash String
+  role         UserRole @default(CASHIER)
+  isActive     Boolean  @default(true)
+  permissions  Json     // Stocke l'objet granulaire UserPermissions
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  employee           Employee?
+  sales              Sale[]              @relation("CashierSales")
+  cancelledSales     Sale[]              @relation("CancelledSales")
+  clientPayments     ClientPayment[]
+  packagingMovements PackagingMovement[]
+  breakageReports    BreakageReport[]
+  supplierDeliveries SupplierDelivery[]
+  cashClosures       CashClosure[]
+}
+
+model DepotSetting {
+  id                    String   @id @default("default")
+  depotName             String   @default("Dépôt Ivoire Boissons")
+  address               String   @default("Yopougon Zone Industrielle, Abidjan")
+  phone                 String   @default("+225 07 00 00 00 00")
+  rccm                  String?  @default("CI-ABJ-2026-B-0001")
+  ccNumber              String?  @default("2600001-A")
+  receiptFooter         String   @default("Merci de votre fidélité ! Vérifiez vos emballages avant départ.")
+  cnpsEmployeeRate      Float    @default(6.3) // % CNPS salarié par défaut
+  standardWorkingDays   Int      @default(26)  // Jours ouvrables/mois
+  updatedAt             DateTime @updatedAt
+}
+
+// ============================================================================
+// EXPLOITATION COMMERCIALE, STOCKS & EMBALLAGES
+// ============================================================================
+
+model PackagingType {
+  id                 String   @id @default(cuid())
+  code               String   @unique
+  name               String   // ex: "Casier 24 Solibra", "Casier 12 Brassivoire"
+  supplier           String   // ex: "SOLIBRA", "BRASSIVOIRE", "EAUX", "AUTRE"
+  isReturnable       Boolean  @default(true)
+  unitsPerCrate      Int      @default(24)
+  depositPrice       Int      @default(3600) // Consigne casier + bouteilles en FCFA
+  bottleDepositPrice Int      @default(100)  // Consigne bouteille unitaire en FCFA
+  emptyInStock       Int      @default(0)    // Vides en stock au dépôt
+  emptyOutside       Int      @default(0)    // Vides dehors chez les clients
+  damagedCount       Int      @default(0)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  products        Product[]
+  movements       PackagingMovement[]
+  clientBalances  ClientPackagingBalance[]
+  breakageReports BreakageReport[]
+}
+
+model Product {
+  id                 String          @id @default(cuid())
+  sku                String          @unique
+  name               String
+  brand              String
+  category           ProductCategory @default(BIERE)
+  unitType           UnitType        @default(CASIER)
+  unitsPerPackage    Int             @default(12)
+  purchasePrice      Int             @default(0) // Prix d'achat fournisseur FCFA
+  wholesalePrice     Int             // Tarif Gros (Maquis / Bar)
+  semiWholesalePrice Int             // Tarif Demi-Gros (Revendeur / Boutique)
+  retailPrice        Int             // Tarif Détail (Particulier / Événement)
+  fullStock          Int             @default(0) // Pleins en stock
+  minStockAlert      Int             @default(10)
+  packagingTypeId    String?
+  isActive           Boolean         @default(true)
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  packagingType   PackagingType?         @relation(fields: [packagingTypeId], references: [id])
+  saleItems       SaleItem[]
+  deliveryItems   SupplierDeliveryItem[]
+  breakageReports BreakageReport[]
+}
+
+model Client {
+  id               String     @id @default(cuid())
+  code             String     @unique
+  name             String
+  phone            String
+  commune          String
+  address          String?
+  clientType       ClientType @default(MAQUIS_BAR)
+  creditLimit      Int        @default(0) // Plafond en FCFA
+  financialBalance Int        @default(0) // Solde financier dû en FCFA
+  notes            String?
+  isActive         Boolean    @default(true)
+  createdAt        DateTime   @default(now())
+  updatedAt        DateTime   @updatedAt
+
+  packagingBalances  ClientPackagingBalance[]
+  sales              Sale[]
+  payments           ClientPayment[]
+  packagingMovements PackagingMovement[]
+}
+
+model ClientPackagingBalance {
+  id              String   @id @default(cuid())
+  clientId        String
+  packagingTypeId String
+  quantityOwed    Int      @default(0) // Nombre de casiers/emballages vides à rendre
+  updatedAt       DateTime @updatedAt
+
+  client        Client        @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  packagingType PackagingType @relation(fields: [packagingTypeId], references: [id], onDelete: Cascade)
+
+  @@unique([clientId, packagingTypeId])
+}
+
+model Sale {
+  id            String        @id @default(cuid())
+  receiptNumber String        @unique
+  clientId      String?
+  walkInName    String?
+  pricingTier   ClientType    @default(PARTICULIER_EVENEMENT)
+  liquidTotal   Int
+  depositTotal  Int           @default(0)
+  discountTotal Int           @default(0)
+  grandTotal    Int
+  paidAmount    Int
+  creditAmount  Int           @default(0)
+  paymentMethod PaymentMethod @default(ESPECES)
+  paymentRef    String?
+  status        SaleStatus    @default(COMPLETED)
+  cancelReason  String?
+  cancelledAt   DateTime?
+  cancelledById String?
+  notes         String?
+  cashierId     String
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  client      Client?             @relation(fields: [clientId], references: [id])
+  cashier     User                @relation("CashierSales", fields: [cashierId], references: [id])
+  cancelledBy User?               @relation("CancelledSales", fields: [cancelledById], references: [id])
+  items       SaleItem[]
+  payments    ClientPayment[]
+  movements   PackagingMovement[]
+}
+
+model SaleItem {
+  id                    String  @id @default(cuid())
+  saleId                String
+  productId             String
+  productName           String
+  quantity              Int
+  unitPrice             Int
+  purchasePriceSnapshot Int     @default(0)
+  liquidSubtotal        Int
+  packagingTypeId       String?
+  emptiesReturned       Int     @default(0)
+  unitDepositPrice      Int     @default(0)
+  depositSubtotal       Int     @default(0)
+  emptiesDelta          Int     @default(0) // quantity - emptiesReturned
+
+  sale    Sale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id])
+}
+
+model ClientPayment {
+  id            String        @id @default(cuid())
+  clientId      String
+  saleId        String?
+  amount        Int
+  paymentMethod PaymentMethod @default(ESPECES)
+  reference     String?
+  note          String?
+  receivedById  String
+  createdAt     DateTime      @default(now())
+
+  client     Client @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  sale       Sale?  @relation(fields: [saleId], references: [id])
+  receivedBy User   @relation(fields: [receivedById], references: [id])
+}
+
+model PackagingMovement {
+  id              String                @id @default(cuid())
+  packagingTypeId String
+  movementType    PackagingMovementType
+  quantity        Int
+  deltaInStock    Int                   @default(0)
+  deltaOutside    Int                   @default(0)
+  clientId        String?
+  saleId          String?
+  userId          String?
+  note            String?
+  createdAt       DateTime              @default(now())
+
+  packagingType PackagingType @relation(fields: [packagingTypeId], references: [id])
+  client        Client?       @relation(fields: [clientId], references: [id])
+  sale          Sale?         @relation(fields: [saleId], references: [id])
+  user          User?         @relation(fields: [userId], references: [id])
+}
+
+model BreakageReport {
+  id              String         @id @default(cuid())
+  productId       String?
+  packagingTypeId String?
+  fullQtyBroken   Int            @default(0)
+  emptyQtyBroken  Int            @default(0)
+  reason          BreakageReason @default(CASSE_MANIPULATION)
+  description     String
+  estimatedLoss   Int            @default(0)
+  reportedById    String
+  createdAt       DateTime       @default(now())
+
+  product       Product?       @relation(fields: [productId], references: [id])
+  packagingType PackagingType? @relation(fields: [packagingTypeId], references: [id])
+  reportedBy    User           @relation(fields: [reportedById], references: [id])
+}
+
+model SupplierDelivery {
+  id                String   @id @default(cuid())
+  reference         String   @unique
+  supplierName      String
+  deliveryDate      DateTime @default(now())
+  totalPurchaseCost Int
+  notes             String?
+  receivedById      String
+  createdAt         DateTime @default(now())
+
+  receivedBy User                   @relation(fields: [receivedById], references: [id])
+  items      SupplierDeliveryItem[]
+}
+
+model SupplierDeliveryItem {
+  id                String @id @default(cuid())
+  deliveryId        String
+  productId         String
+  quantityFull      Int
+  unitPurchasePrice Int
+  emptiesExchanged  Int    @default(0)
+
+  delivery SupplierDelivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  product  Product          @relation(fields: [productId], references: [id])
+}
+
+model CashClosure {
+  id                   String   @id @default(cuid())
+  closureDate          DateTime @default(now())
+  dateKey              String   // YYYY-MM-DD
+  totalSalesCount      Int
+  totalLiquid          Int
+  totalDeposit         Int
+  totalGrand           Int
+  cashSales            Int
+  waveSales            Int
+  orangeMoneySales     Int
+  mtnMomoSales         Int
+  moovMoneySales       Int
+  creditGranted        Int
+  debtRecoveredCash    Int
+  debtRecoveredMobile  Int
+  expectedCashInDrawer Int
+  actualCashCounted    Int
+  variance             Int
+  notes                String?
+  closedById           String
+  createdAt            DateTime @default(now())
+
+  closedBy User @relation(fields: [closedById], references: [id])
+}
+
+// ============================================================================
+// MODULE RESSOURCES HUMAINES (RH) & PAIE
+// ============================================================================
+
+model Employee {
+  id                    String         @id @default(cuid())
+  matricule             String         @unique
+  firstName             String
+  lastName              String
+  phone                 String
+  address               String?
+  commune               String?
+  position              String
+  hireDate              DateTime
+  idDocumentNumber      String?
+  cnpsNumber            String?
+  emergencyContactName  String?
+  emergencyContactPhone String?
+  annualLeaveBalance    Float          @default(30)
+  status                EmployeeStatus @default(ACTIF)
+  userId                String?        @unique
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  user        User?               @relation(fields: [userId], references: [id])
+  contracts   Contract[]
+  attendances Attendance[]
+  leaves      LeaveOrPermission[]
+  advances    SalaryAdvance[]
+  payslips    Payslip[]
+}
+
+model Contract {
+  id                 String         @id @default(cuid())
+  employeeId         String
+  contractType       ContractType   @default(CDI)
+  startDate          DateTime
+  endDate            DateTime?
+  baseSalary         Int            // Salaire de base mensuel ou taux journalier FCFA
+  transportAllowance Int            @default(0)
+  housingAllowance   Int            @default(0)
+  mealAllowance      Int            @default(0)
+  status             ContractStatus @default(EN_COURS)
+  notes              String?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+}
+
+model Attendance {
+  id           String           @id @default(cuid())
+  employeeId   String
+  date         DateTime
+  dateKey      String           // YYYY-MM-DD
+  status       AttendanceStatus @default(PRESENT)
+  checkInTime  String?
+  checkOutTime String?
+  notes        String?
+  recordedById String?
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, dateKey])
+}
+
+model LeaveOrPermission {
+  id           String        @id @default(cuid())
+  employeeId   String
+  category     LeaveCategory
+  startDate    DateTime
+  endDate      DateTime
+  daysCount    Float         @default(1)
+  hoursCount   Int?
+  reason       String
+  status       LeaveStatus   @default(EN_ATTENTE)
+  reviewedById String?
+  reviewedAt   DateTime?
+  reviewNote   String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+}
+
+model SalaryAdvance {
+  id            String        @id @default(cuid())
+  employeeId    String
+  amount        Int
+  advanceDate   DateTime      @default(now())
+  targetMonth   Int
+  targetYear    Int
+  paymentMethod PaymentMethod @default(ESPECES)
+  reason        String?
+  isDeducted    Boolean       @default(false)
+  payslipId     String?
+  approvedById  String?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  payslip  Payslip? @relation(fields: [payslipId], references: [id])
+}
+
+model Payslip {
+  id                    String        @id @default(cuid())
+  reference             String        @unique
+  employeeId            String
+  month                 Int
+  year                  Int
+  workedDays            Int           @default(26)
+  lateCount             Int           @default(0)
+  unjustifiedAbsences   Int           @default(0)
+  baseSalary            Int
+  transportAllowance    Int           @default(0)
+  housingAllowance      Int           @default(0)
+  mealAllowance         Int           @default(0)
+  overtimeAmount        Int           @default(0)
+  performanceBonus      Int           @default(0)
+  grossSalary           Int
+  absenceDeduction      Int           @default(0)
+  advanceDeduction      Int           @default(0)
+  cnpsEmployeeDeduction Int           @default(0)
+  taxDeduction          Int           @default(0)
+  otherDeduction        Int           @default(0)
+  netPayable            Int
+  status                PayslipStatus @default(EN_ATTENTE)
+  paymentMethod         PaymentMethod?
+  paidAt                DateTime?
+  notes                 String?
+  generatedById         String?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  employee Employee        @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  advances SalaryAdvance[]
+
+  @@unique([employeeId, month, year])
+}
